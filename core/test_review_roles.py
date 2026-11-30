@@ -113,6 +113,7 @@ class ReviewRoleTests(TestCase):
         response = self.client.post(reverse('create_order'), {
             'customer_name': '商务部下单测试', 'project_name': '角色下单',
             'test_requirements': '虚拟试验', 'expected_sample_arrival': '2026-12-01',
+            'quoted_amount': '1000',
             'industry_category': 'other', 'execution_attributes': ['autonomous'],
         }, content_type='application/json')
         self.assertEqual(response.status_code, 200, response.content)

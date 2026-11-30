@@ -290,6 +290,11 @@ async function submit() {
     ElMessage.warning('下单信息有缺失，请补全')
     return
   }
+  const quotedAmount = Number(form.quoted_amount)
+  if (!form.quoted_amount.trim() || !Number.isFinite(quotedAmount) || quotedAmount <= 0) {
+    ElMessage.warning('报价金额必须大于 0')
+    return
+  }
   if (form.execution_attributes.length === 0) {
     ElMessage.warning('下单信息有缺失，请补全')
     return
@@ -410,7 +415,7 @@ async function submit() {
         <el-form-item label="项目名称" required><el-input v-model="form.project_name" /></el-form-item>
         <el-form-item label="预计样品到达" required><el-date-picker v-model="form.expected_sample_arrival" value-format="YYYY-MM-DD" type="date" /></el-form-item>
         <el-form-item label="预计交付日期"><el-date-picker v-model="form.expected_delivery_date" value-format="YYYY-MM-DD" type="date" /></el-form-item>
-        <el-form-item label="报价金额"><el-input v-model="form.quoted_amount" type="number" /></el-form-item>
+        <el-form-item label="报价金额" required><el-input v-model="form.quoted_amount" type="number" min="0.01" step="0.01" placeholder="请输入大于 0 的报价金额" /></el-form-item>
         <el-form-item label="行业属性" required>
           <el-select v-model="form.industry_category" placeholder="请选择行业属性">
             <el-option label="汽车" value="automotive" />

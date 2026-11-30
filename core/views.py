@@ -2842,12 +2842,19 @@ def create_order(request):
     if not customer_name or not project_name or not test_demand or not expect_sample_arrive:
         return JsonResponse({'ok': False, 'error': '客户名称、项目名称、试验需求、预计样品到达时间必填'}, status=400, json_dumps_params={'ensure_ascii': False})
 
+    raw_quoted_amount = payload.get('quoted_amount')
+    if raw_quoted_amount in [None, '']:
+        return JsonResponse(
+            {'ok': False, 'error': '报价金额必填且必须大于 0'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
     try:
-        total_quote = Decimal(str(payload.get('quoted_amount') or '0'))
+        total_quote = Decimal(str(raw_quoted_amount))
     except InvalidOperation:
         return JsonResponse({'ok': False, 'error': '报价金额格式错误'}, status=400, json_dumps_params={'ensure_ascii': False})
-    if not total_quote.is_finite() or total_quote < 0:
-        return JsonResponse({'ok': False, 'code': 'INVALID_AMOUNT', 'error': '报价金额不能为负数'}, status=400, json_dumps_params={'ensure_ascii': False})
+    if not total_quote.is_finite() or total_quote <= 0:
+        return JsonResponse({'ok': False, 'code': 'INVALID_AMOUNT', 'error': '报价金额必须大于 0'}, status=400, json_dumps_params={'ensure_ascii': False})
 
     outsource_requirement_data = None
     if 'outsource' in execution_attributes:

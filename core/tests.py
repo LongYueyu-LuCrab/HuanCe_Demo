@@ -176,6 +176,44 @@ class LimsDashboardTests(TestCase):
         self.assertEqual(len(data['recent_orders']), 1)
         self.assertEqual(data['recent_orders'][0]['order_no'], 'TEST-001')
 
+    def test_sales_order_requires_positive_quote(self):
+        self.client.force_login(self.user)
+        payload = {
+            'customer_name': '报价校验客户',
+            'project_name': '报价校验项目',
+            'test_requirements': '验证报价必须填写且大于零。',
+            'expected_sample_arrival': '2026-12-01',
+            'industry_category': 'other',
+            'execution_attributes': ['autonomous'],
+        }
+
+        missing = self.client.post(reverse('create_order'), payload, content_type='application/json')
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn('报价金额', missing.json()['error'])
+
+        zero = self.client.post(
+            reverse('create_order'),
+            {**payload, 'quoted_amount': '0.00'},
+            content_type='application/json',
+        )
+        self.assertEqual(zero.status_code, 400)
+        self.assertIn('大于 0', zero.json()['error'])
+
+        negative = self.client.post(
+            reverse('create_order'),
+            {**payload, 'quoted_amount': '-1'},
+            content_type='application/json',
+        )
+        self.assertEqual(negative.status_code, 400)
+        self.assertIn('大于 0', negative.json()['error'])
+
+        valid = self.client.post(
+            reverse('create_order'),
+            {**payload, 'quoted_amount': '0.01'},
+            content_type='application/json',
+        )
+        self.assertEqual(valid.status_code, 200)
+
     def test_all_three_report_versions_generate_valid_pdf(self):
         experiment = Experiment.objects.create(
             order=self.order,
@@ -483,6 +521,7 @@ class LimsDashboardTests(TestCase):
                 'project_name': '市场部下单项目',
                 'test_requirements': '验证市场部部长下单权限。',
                 'expected_sample_arrival': '2026-07-01',
+                'quoted_amount': '1000',
                 'industry_category': 'other',
                 'execution_attributes': ['autonomous'],
             },
@@ -517,6 +556,7 @@ class LimsDashboardTests(TestCase):
                 'project_name': '委外必填校验',
                 'test_requirements': '验证委外资料缺失时禁止创建。',
                 'expected_sample_arrival': '2026-07-01',
+                'quoted_amount': '1000',
                 'industry_category': 'other',
                 'execution_attributes': ['outsource'],
             },
@@ -544,6 +584,7 @@ class LimsDashboardTests(TestCase):
                 'project_name': '文件上传测试',
                 'test_requirements': '验证合同与附件上传。',
                 'expected_sample_arrival': '2026-07-01',
+                'quoted_amount': '1000',
                 'industry_category': 'military',
                 'execution_attributes': ['autonomous'],
                 'contract_files': contract,
@@ -575,6 +616,7 @@ class LimsDashboardTests(TestCase):
                     'project_name': '文件存储异常测试',
                     'test_requirements': '验证文件存储异常不会生成半成品订单。',
                     'expected_sample_arrival': '2026-07-01',
+                    'quoted_amount': '1000',
                     'industry_category': 'other',
                     'execution_attributes': ['autonomous'],
                     'contract_files': contract,
