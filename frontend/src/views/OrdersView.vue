@@ -150,6 +150,8 @@ const actionTitleMap: Record<string, string> = {
   review_pass: '评审通过',
   review_reject: '评审驳回',
   order_update: '修改订单并重新提交',
+  contract_supplement: '补填合同编号',
+  order_dates_update: '修改预计日期',
   order_cancel: '退单',
   create_change: '填写更改单',
   schedule_assign: '排期分配',
@@ -175,6 +177,7 @@ function openWorkflow(action: string, order: OrderItem) {
   Object.keys(actionForm).forEach((key) => delete actionForm[key])
   Object.assign(actionForm, {
     customer_name: order.customer,
+    contract_no: order.contract_no || '',
     contact_name: order.contact || '',
     phone: order.phone || '',
     project_name: order.project_name,
@@ -238,6 +241,14 @@ async function submitWorkflow() {
       ElMessage.warning('请填写报告编号')
       return
     }
+  }
+  if (activeAction.value === 'contract_supplement' && !String(actionForm.contract_no || '').trim()) {
+    ElMessage.warning('请填写合同编号')
+    return
+  }
+  if (activeAction.value === 'order_dates_update' && !String(actionForm.expected_sample_arrival || '').trim()) {
+    ElMessage.warning('预计样品到达时间不能为空')
+    return
   }
   actionSubmitting.value = true
   try {
@@ -572,6 +583,23 @@ async function submit() {
           <el-form-item label="试验需求" class="form-wide"><el-input v-model="actionForm.test_demand" type="textarea" :rows="4" /></el-form-item>
           <el-form-item label="测试方法" class="form-wide"><el-input v-model="actionForm.test_method" type="textarea" :rows="3" /></el-form-item>
           <el-form-item label="测试标准" class="form-wide"><el-input v-model="actionForm.test_standard" type="textarea" :rows="3" /></el-form-item>
+        </template>
+
+        <template v-else-if="activeAction === 'contract_supplement'">
+          <el-form-item label="合同编号" required class="form-wide">
+            <el-input v-model="actionForm.contract_no" placeholder="请输入合同编号；保存后将锁定，如需修改请提交更改单" />
+          </el-form-item>
+          <div class="field-help form-wide">合同编号只允许补填一次，不会触发重新评审。</div>
+        </template>
+
+        <template v-else-if="activeAction === 'order_dates_update'">
+          <el-form-item label="预计样品到达" required>
+            <el-date-picker v-model="actionForm.expected_sample_arrival" value-format="YYYY-MM-DD" type="date" />
+          </el-form-item>
+          <el-form-item label="预计交付日期">
+            <el-date-picker v-model="actionForm.expected_delivery_date" value-format="YYYY-MM-DD" type="date" />
+          </el-form-item>
+          <div class="field-help form-wide">仅更新预计日期，不改变实际到样、排期或实验记录，也不会重新触发评审。</div>
         </template>
 
         <template v-else-if="activeAction === 'order_cancel'">

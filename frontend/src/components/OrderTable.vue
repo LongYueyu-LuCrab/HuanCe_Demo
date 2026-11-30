@@ -167,6 +167,13 @@ function actionsFor(order: OrderItem) {
     actions.push({ key: 'order_update', label: '修改重提', type: 'primary' })
     actions.push({ key: 'order_cancel', label: '退单', type: 'danger' })
   }
+  const canMaintainOrderMetadata = canSalesOperate && ![6, 7].includes(order.status_key)
+  if (canMaintainOrderMetadata && !order.contract_no) {
+    actions.push({ key: 'contract_supplement', label: '补填合同编号', type: 'primary' })
+  }
+  if (canMaintainOrderMetadata) {
+    actions.push({ key: 'order_dates_update', label: '修改预计日期', type: 'primary' })
+  }
   if (order.status_key === 3 && canSalesOperate) {
     actions.push({ key: 'create_change', label: '填写更改单', type: 'warning' })
   }

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
@@ -31,6 +31,87 @@ from .models import (
 )
 from .report_pdf import build_test_report_pdf
 from .views import _next_order_no, _order_payload
+
+
+class SalesOrderMetadataActionTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.sales = user_model.objects.create_user(
+            username='metadata-sales', password='password123', first_name='资料销售',
+        )
+        self.other_sales = user_model.objects.create_user(
+            username='metadata-other-sales', password='password123', first_name='其他销售',
+        )
+        sales_group = Group.objects.get_or_create(name='销售')[0]
+        self.sales.groups.add(sales_group)
+        self.other_sales.groups.add(sales_group)
+        self.order = LabOrder.objects.create(
+            order_no='METADATA-001',
+            customer_name='资料维护客户',
+            project_name='资料维护项目',
+            test_demand='验证合同编号和预计日期独立维护。',
+            expect_sample_arrive=timezone.make_aware(datetime(2026, 11, 30)),
+            expect_delivery_time=timezone.make_aware(datetime(2026, 12, 10)),
+            order_status=LabOrder.Status.TESTING,
+            sale_user=self.sales,
+        )
+
+    def action(self, user, action, **payload):
+        self.client.force_login(user)
+        return self.client.post(
+            reverse('lims_action'),
+            {'action': action, 'order_no': self.order.order_no, **payload},
+            content_type='application/json',
+        )
+
+    def test_sales_can_supplement_contract_once_and_it_is_audited(self):
+        response = self.action(self.sales, 'contract_supplement', contract_no='HT-METADATA-001')
+
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.contract_no, 'HT-METADATA-001')
+        self.assertEqual(self.order.order_status, LabOrder.Status.TESTING)
+        event = WorkflowEvent.objects.get(order=self.order, action_code='contract_supplement')
+        self.assertEqual(event.event_type, WorkflowEvent.EventType.CHANGE)
+        self.assertEqual(event.change_data['contract_no']['after'], 'HT-METADATA-001')
+
+        locked = self.action(self.sales, 'contract_supplement', contract_no='HT-METADATA-002')
+        self.assertEqual(locked.status_code, 400)
+        self.assertIn('更改单', locked.json()['error'])
+
+    def test_sales_can_update_dates_without_resetting_workflow(self):
+        response = self.action(
+            self.sales,
+            'order_dates_update',
+            expected_sample_arrival='2026-12-02',
+            expected_delivery_date='2026-12-20',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.order_status, LabOrder.Status.TESTING)
+        self.assertEqual(timezone.localtime(self.order.expect_sample_arrive).date().isoformat(), '2026-12-02')
+        self.assertEqual(timezone.localtime(self.order.expect_delivery_time).date().isoformat(), '2026-12-20')
+        self.assertTrue(WorkflowEvent.objects.filter(order=self.order, action_code='order_dates_update').exists())
+
+    def test_date_update_validates_order_and_owner(self):
+        invalid_range = self.action(
+            self.sales,
+            'order_dates_update',
+            expected_sample_arrival='2026-12-21',
+            expected_delivery_date='2026-12-20',
+        )
+        self.assertEqual(invalid_range.status_code, 400)
+        self.assertIn('不能早于', invalid_range.json()['error'])
+
+        forbidden = self.action(self.other_sales, 'order_dates_update', expected_delivery_date='2026-12-20')
+        self.assertEqual(forbidden.status_code, 403)
+
+        self.order.order_status = LabOrder.Status.INVOICED_CLOSED
+        self.order.save(update_fields=['order_status', 'update_time'])
+        closed = self.action(self.sales, 'order_dates_update', expected_delivery_date='2026-12-21')
+        self.assertEqual(closed.status_code, 400)
+        self.assertIn('办结', closed.json()['error'])
 
 
 class OrderNumberGenerationTests(TestCase):

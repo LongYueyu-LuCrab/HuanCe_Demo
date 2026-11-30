@@ -3092,6 +3092,8 @@ def lims_action(request):
         'review_pass': _action_review_pass,
         'review_reject': _action_review_reject,
         'order_update': _action_order_update,
+        'contract_supplement': _action_contract_supplement,
+        'order_dates_update': _action_order_dates_update,
         'order_cancel': _action_order_cancel,
         'sales_confirm': _action_sales_confirm,
         'create_change': _action_create_change,
@@ -3246,6 +3248,138 @@ def _action_order_update(request, payload):
     order.save()
     _event(order, request.user, '销售修改订单后重新提交商务技术评审')
     return _status_response('订单已修改并重新提交评审', order)
+
+
+def _sales_metadata_order(request, payload):
+    """Load an active order that the current sales user may maintain."""
+    role_error = _require_role(request.user, ROLE_SALES, ROLE_BUSINESS_DEPT)
+    if role_error:
+        return None, role_error
+    order, error = _get_order(payload)
+    if error:
+        return None, error
+    if not _is_chairman(request.user) and order.sale_user_id != request.user.id:
+        return None, JsonResponse(
+            {'ok': False, 'error': '销售只能维护自己的订单'},
+            status=403,
+            json_dumps_params={'ensure_ascii': False},
+        )
+    order = LabOrder.objects.select_for_update().get(pk=order.pk)
+    if order.order_status in [LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]:
+        return None, JsonResponse(
+            {'ok': False, 'error': '已办结或已退单的订单不能修改订单资料'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+    return order, None
+
+
+def _action_contract_supplement(request, payload):
+    order, error = _sales_metadata_order(request, payload)
+    if error:
+        return error
+    contract_no = str(payload.get('contract_no') or '').strip()
+    if not contract_no:
+        return JsonResponse(
+            {'ok': False, 'error': '合同编号不能为空'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+    if order.contract_no:
+        return JsonResponse(
+            {'ok': False, 'error': '合同编号已填写，如需修改请提交更改单'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+    order.contract_no = contract_no
+    order.update_by = request.user.username
+    order.save(update_fields=['contract_no', 'update_by', 'update_time'])
+    _event(
+        order,
+        request.user,
+        '销售补充合同编号，合同编号已锁定；如需修改请提交更改单',
+        event_type=WorkflowEvent.EventType.CHANGE,
+        action_code='contract_supplement',
+        changes={'contract_no': _audit_change('合同编号', '', contract_no)},
+    )
+    return _status_response('合同编号已补充并锁定', order)
+
+
+def _action_order_dates_update(request, payload):
+    order, error = _sales_metadata_order(request, payload)
+    if error:
+        return error
+    if 'expected_sample_arrival' not in payload and 'expected_delivery_date' not in payload:
+        return JsonResponse(
+            {'ok': False, 'error': '请至少修改一个预计日期'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+
+    sample_arrival = order.expect_sample_arrive
+    delivery_time = order.expect_delivery_time
+    changes = {}
+    if 'expected_sample_arrival' in payload:
+        raw_sample_arrival = str(payload.get('expected_sample_arrival') or '').strip()
+        if not raw_sample_arrival:
+            return JsonResponse(
+                {'ok': False, 'error': '预计样品到达时间不能为空'},
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        parsed_sample_arrival = _parse_datetime(raw_sample_arrival)
+        if not parsed_sample_arrival:
+            return JsonResponse(
+                {'ok': False, 'error': '预计样品到达时间格式无效'},
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        sample_arrival = parsed_sample_arrival
+
+    if 'expected_delivery_date' in payload:
+        raw_delivery = str(payload.get('expected_delivery_date') or '').strip()
+        if raw_delivery:
+            delivery_time = _parse_datetime(raw_delivery)
+            if not delivery_time:
+                return JsonResponse(
+                    {'ok': False, 'error': '预计交付时间格式无效'},
+                    status=400,
+                    json_dumps_params={'ensure_ascii': False},
+                )
+        else:
+            delivery_time = None
+
+    if sample_arrival and delivery_time and delivery_time < sample_arrival:
+        return JsonResponse(
+            {'ok': False, 'error': '预计交付时间不能早于预计样品到达时间'},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+
+    if 'expected_sample_arrival' in payload:
+        changes['expected_sample_arrival'] = _audit_change(
+            '预计样品到达时间', order.expect_sample_arrive, sample_arrival,
+        )
+    if 'expected_delivery_date' in payload:
+        changes['expected_delivery_date'] = _audit_change(
+            '预计交付时间', order.expect_delivery_time, delivery_time,
+        )
+    if not any(item['before'] != item['after'] for item in changes.values()):
+        return _status_response('预计日期未发生变化', order)
+
+    order.expect_sample_arrive = sample_arrival
+    order.expect_delivery_time = delivery_time
+    order.update_by = request.user.username
+    order.save(update_fields=['expect_sample_arrive', 'expect_delivery_time', 'update_by', 'update_time'])
+    _event(
+        order,
+        request.user,
+        '销售更新预计样品到达时间/预计交付时间，不触发重新评审',
+        event_type=WorkflowEvent.EventType.CHANGE,
+        action_code='order_dates_update',
+        changes=changes,
+    )
+    return _status_response('预计日期已更新，订单流程保持不变', order)
 
 
 def _action_order_cancel(request, payload):
