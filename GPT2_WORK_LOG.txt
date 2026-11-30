@@ -32,7 +32,12 @@ Git 提交号：8e736518ea3d5e97ba1c9a001723c95454a44760
 1. Django `manage.py check` 通过。
 2. core 测试 109 项全部通过，覆盖15天开票、3个月回款、部分回款、已结案订单及非会计风险回归。
 3. TypeScript 检查和 Vite 生产构建通过；构建仅有既有第三方纯函数注释和 chunk size 警告。
-部署状态：待部署到生产环境。
+部署状态：已部署到生产环境。
+部署补充：
+1. 发布前备份：`/opt/huance/backups/release-20261130-accounting-risk-pre-deploy/`，包含应用包、PostgreSQL 数据库备份和环境文件备份。
+2. GitHub `Main_V2` 已推送；生产应用部署标记为 `46d8ead8c26b8b9f92aada8e3ce9f9ec6ec9e2e6`。
+3. 生产 `manage.py check`、迁移检查、`collectstatic` 通过；`huance`、`nginx` 均 active；HTTPS `/api/health/` 返回 `service/database=ok`。
+4. 使用会计账号只读核验生产 Dashboard：`risk_mode=accounting`，通用风险计数为 0；未修改生产订单、发票、回款和员工数据。
 署名：GPT二号
 
 日期：2026-11-27
