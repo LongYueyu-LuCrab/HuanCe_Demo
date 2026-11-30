@@ -1,5 +1,6 @@
 import json
 import hashlib
+import calendar
 import mimetypes
 import re
 import time as time_module
@@ -1152,6 +1153,109 @@ def _order_payment_payload(order):
         'payment_status': payment_status,
         'payment_count': len(payments),
         'payments': [_payment_payload(payment) for payment in payments],
+    }
+
+
+def _add_calendar_months(value, months):
+    """Add calendar months without relying on a third-party date library."""
+    if not value:
+        return None
+    month_index = value.month - 1 + months
+    year = value.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def _accounting_finance_risks(related_orders, viewer, now=None):
+    """Return accounting-only overdue risks and their full counts.
+
+    The invoice clock starts at the latest report's GM approval audit. The
+    payment clock starts at the valid final invoice date. Stage invoices do
+    not satisfy the final-invoice clock, and partial payment remains a risk.
+    """
+    now = now or timezone.now()
+    # A final invoice marks the workflow as "已开票办结", but the customer
+    # may still owe money. Keep those orders in the accounting risk scope;
+    # only cancelled orders are ineligible for the reminder.
+    orders = list(related_orders.exclude(
+        order_status=LabOrder.Status.CANCELLED
+    ).values('id', 'order_no'))
+    order_ids = [item['id'] for item in orders]
+    if not order_ids:
+        return [], {'invoice_overdue': 0, 'payment_overdue': 0}
+
+    order_map = {item.id: item for item in related_orders if item.id in order_ids}
+    reports = list(TestReport.objects.filter(order_id__in=order_ids).order_by(
+        'order_id', '-update_time', '-create_time', '-id'
+    ))
+    latest_reports = {}
+    for report in reports:
+        latest_reports.setdefault(report.order_id, report)
+    report_ids = [report.id for report in latest_reports.values()]
+    approvals = ReportAudit.objects.filter(
+        report_id__in=report_ids,
+        audit_level=ReportAudit.Level.GENERAL_MANAGER,
+        audit_result=ReportAudit.Result.APPROVED,
+    ).order_by('audit_time', 'id')
+    latest_approvals = {}
+    for audit in approvals:
+        latest_approvals[audit.report_id] = audit.audit_time
+
+    invoices = list(Invoice.objects.filter(
+        order_id__in=order_ids,
+        invoice_stage=Invoice.Stage.FINAL,
+        record_status=Invoice.RecordStatus.VALID,
+    ).order_by('invoice_date', 'create_time', 'id'))
+    final_invoices = {}
+    for invoice in invoices:
+        final_invoices[invoice.order_id] = invoice
+    paid_totals = {
+        item['order_id']: item['total'] or Decimal('0.00')
+        for item in OrderPayment.objects.filter(order_id__in=order_ids)
+        .values('order_id').annotate(total=Sum('amount'))
+    }
+
+    risk_rows = []
+    for order_id, order in order_map.items():
+        latest_report = latest_reports.get(order_id)
+        final_invoice = final_invoices.get(order_id)
+        risk_type = ''
+        anchor = None
+        due = None
+        if latest_report and latest_report.report_status == TestReport.Status.APPROVED and not final_invoice:
+            # All normal approval actions create this audit. The update_time
+            # fallback keeps legacy approved reports observable if their old
+            # audit row was not retained.
+            anchor = latest_approvals.get(latest_report.id) or latest_report.update_time
+            due = anchor + timezone.timedelta(days=15) if anchor else None
+            if due and due < now:
+                risk_type = 'invoice_overdue'
+        elif final_invoice:
+            paid_total = paid_totals.get(order_id, Decimal('0.00'))
+            remaining = max(Decimal('0.00'), order.total_quote - paid_total)
+            anchor = final_invoice.invoice_date or final_invoice.create_time
+            due = _add_calendar_months(anchor, 3)
+            if remaining > Decimal('0.00') and due and due < now:
+                risk_type = 'payment_overdue'
+        if not risk_type:
+            continue
+
+        days_overdue = max(1, (now.date() - due.date()).days) if due else 0
+        payload = _order_payload(order, viewer=viewer)
+        payload.update({
+            'finance_risk_type': risk_type,
+            'finance_risk_anchor_date': _display_date(anchor),
+            'finance_risk_due_date': _display_date(due),
+            'finance_risk_days_overdue': days_overdue,
+        })
+        risk_rows.append((due, payload))
+
+    risk_rows.sort(key=lambda item: (item[0], item[1]['order_no']))
+    payloads = [payload for _, payload in risk_rows]
+    return payloads, {
+        'invoice_overdue': sum(item['finance_risk_type'] == 'invoice_overdue' for item in payloads),
+        'payment_overdue': sum(item['finance_risk_type'] == 'payment_overdue' for item in payloads),
     }
 
 
@@ -4948,13 +5052,43 @@ def lims_dashboard(request):
         for order in related_orders.filter(id__in=issued_invoice_order_ids).distinct().order_by('-create_time')[:list_limit]
     ]
 
-    risk_orders_scope = related_orders.exclude(
-        order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
-    ).filter(
-        Q(remark__icontains='加急')
-        | Q(expect_delivery_time__lt=timezone.now())
-        | Q(order_status=LabOrder.Status.REVIEW_REJECTED)
-    ).order_by('expect_delivery_time', '-create_time')
+    is_accounting = ROLE_ACCOUNTING in set(_roles(request.user))
+    accounting_risk_orders = []
+    accounting_risk_counts = {'invoice_overdue': 0, 'payment_overdue': 0}
+    if is_accounting:
+        accounting_risk_orders, accounting_risk_counts = _accounting_finance_risks(
+            related_orders,
+            request.user,
+        )
+        risk_orders = accounting_risk_orders
+        risk_counts = {
+            'urgent': 0,
+            'overdue': 0,
+            'rejected': 0,
+            **accounting_risk_counts,
+        }
+        risk_total = len(accounting_risk_orders)
+    else:
+        risk_orders_scope = related_orders.exclude(
+            order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
+        ).filter(
+            Q(remark__icontains='加急')
+            | Q(expect_delivery_time__lt=timezone.now())
+            | Q(order_status=LabOrder.Status.REVIEW_REJECTED)
+        ).order_by('expect_delivery_time', '-create_time')
+        risk_orders = [_order_payload(order, viewer=request.user) for order in risk_orders_scope[:list_limit]]
+        risk_counts = {
+            'urgent': related_orders.filter(remark__icontains='加急').exclude(
+                order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
+            ).count(),
+            'overdue': related_orders.filter(
+                expect_delivery_time__lt=timezone.now()
+            ).exclude(
+                order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
+            ).count(),
+            'rejected': related_orders.filter(order_status=LabOrder.Status.REVIEW_REJECTED).count(),
+        }
+        risk_total = len(risk_orders)
 
     data = {
         'company': COMPANY_NAME,
@@ -4973,17 +5107,9 @@ def lims_dashboard(request):
                 change_status=ChangeRequest.Status.APPLIED
             ).values('order_id').distinct().count(),
         },
-        'risk_counts': {
-            'urgent': related_orders.filter(remark__icontains='加急').exclude(
-                order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
-            ).count(),
-            'overdue': related_orders.filter(
-                expect_delivery_time__lt=timezone.now()
-            ).exclude(
-                order_status__in=[LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]
-            ).count(),
-            'rejected': related_orders.filter(order_status=LabOrder.Status.REVIEW_REJECTED).count(),
-        },
+        'risk_mode': 'accounting' if is_accounting else 'delivery',
+        'risk_counts': risk_counts,
+        'risk_total': risk_total,
         'payload_limits': {
             'list_limit': list_limit,
             'workflow_events': 120,
@@ -4998,7 +5124,7 @@ def lims_dashboard(request):
             for item in related_orders.values('execution_mode').annotate(count=Count('id'))
         },
         'recent_orders': recent_orders,
-        'risk_orders': [_order_payload(order, viewer=request.user) for order in risk_orders_scope[:list_limit]],
+        'risk_orders': accounting_risk_orders[:list_limit] if is_accounting else risk_orders,
         'order_groups': {
             'orders': all_orders[:list_limit],
             'active_orders': active_orders[:list_limit],

@@ -14,7 +14,9 @@ const selectedKey = computed(() => activeMetric.value || cards.value[0]?.key || 
 const orders = computed(() => session.state.dashboard?.order_groups?.[selectedKey.value] ?? [])
 const selectedLabel = computed(() => cards.value.find((card) => card.key === selectedKey.value)?.label || '相关订单')
 const roleText = computed(() => getRoleDisplayText(session.state.user))
+const isAccounting = computed(() => (session.state.user.roles || []).includes('会计'))
 const priorityOrders = computed(() => {
+  if (isAccounting.value) return riskOrders.value.slice(0, 5)
   const source = session.state.dashboard?.recent_orders ?? orders.value
   const unique = new Map(source.map((order) => [order.order_no, order]))
   return [...unique.values()]
@@ -26,14 +28,23 @@ const priorityOrders = computed(() => {
 })
 
 const riskOrders = computed(() => session.state.dashboard?.risk_orders ?? [])
-const riskCounts = computed(() => session.state.dashboard?.risk_counts ?? { urgent: 0, overdue: 0, rejected: 0 })
-type RiskFilter = 'all' | 'urgent' | 'overdue' | 'rejected'
+const riskMode = computed(() => session.state.dashboard?.risk_mode || (isAccounting.value ? 'accounting' : 'delivery'))
+const riskCounts = computed(() => session.state.dashboard?.risk_counts ?? {
+  urgent: 0,
+  overdue: 0,
+  rejected: 0,
+  invoice_overdue: 0,
+  payment_overdue: 0,
+})
+const riskTotal = computed(() => session.state.dashboard?.risk_total ?? riskOrders.value.length)
+type RiskFilter = 'all' | 'urgent' | 'overdue' | 'rejected' | 'invoice_overdue' | 'payment_overdue'
 const riskFilter = ref<RiskFilter>('all')
 const riskPage = ref(1)
 const riskPageSize = 6
 const filteredRiskOrders = computed(() => {
   if (riskFilter.value === 'all') return riskOrders.value
   return riskOrders.value.filter((order) => {
+    if (riskMode.value === 'accounting') return order.finance_risk_type === riskFilter.value
     if (riskFilter.value === 'urgent') return order.is_urgent
     if (riskFilter.value === 'overdue') return Boolean(order.expected_delivery_date && new Date(`${order.expected_delivery_date}T23:59:59`).getTime() < Date.now())
     return order.status === '评审驳回'
@@ -57,18 +68,24 @@ const roleFocus = computed(() => {
 })
 
 function priorityReason(order: (typeof priorityOrders.value)[number]) {
+  if (isAccounting.value) return riskReason(order)
   if (order.is_urgent) return '加急订单，需要优先推进'
   if (order.expected_delivery_date) return `交付日期 ${order.expected_delivery_date}`
   return '等待当前流程节点处理'
 }
 
 function riskReason(order: (typeof riskOrders.value)[number]) {
+  if (riskMode.value === 'accounting') {
+    if (order.finance_risk_type === 'invoice_overdue') return `报告终审 ${order.finance_risk_anchor_date}，超过15天未开票`
+    return `最终开票 ${order.finance_risk_anchor_date}，超过3个月未回款`
+  }
   if (order.is_urgent) return '加急订单'
   if (order.status === '评审驳回') return '评审驳回，等待修改或退单'
   return `已超过预计交付 ${order.expected_delivery_date}`
 }
 
 function riskAge(order: (typeof riskOrders.value)[number]) {
+  if (riskMode.value === 'accounting') return `已逾期 ${order.finance_risk_days_overdue || 1} 天`
   if (order.status === '评审驳回') return '等待业务修改或退单'
   if (!order.expected_delivery_date) return '需要优先推进'
   const due = new Date(`${order.expected_delivery_date}T00:00:00`).getTime()
@@ -124,16 +141,22 @@ watch(riskOrders, () => {
 
     <section class="risk-workbench" aria-labelledby="risk-title">
       <div class="risk-workbench-heading">
-        <div><span>交付风险</span><h3 id="risk-title">先处理可能影响交付的订单</h3></div>
+        <div><span>{{ isAccounting ? '财务风险提醒' : '交付风险' }}</span><h3 id="risk-title">{{ isAccounting ? '先处理逾期开票和回款' : '先处理可能影响交付的订单' }}</h3></div>
         <button class="risk-total-button" :class="{ 'is-active': riskFilter === 'all' }" type="button" :aria-pressed="riskFilter === 'all'" @click="setRiskFilter('all')">
-          <strong>{{ riskOrders.length }}</strong>
-          <span>条需要关注</span>
+          <strong>{{ riskTotal }}</strong>
+          <span>{{ isAccounting ? '条财务风险' : '条需要关注' }}</span>
         </button>
       </div>
       <div class="risk-counts">
-        <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'urgent' }" type="button" :aria-pressed="riskFilter === 'urgent'" @click="setRiskFilter('urgent')"><strong>{{ riskCounts.urgent }}</strong><span>加急订单</span></button>
-        <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'overdue' }" type="button" :aria-pressed="riskFilter === 'overdue'" @click="setRiskFilter('overdue')"><strong>{{ riskCounts.overdue }}</strong><span>超过预计交付</span></button>
-        <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'rejected' }" type="button" :aria-pressed="riskFilter === 'rejected'" @click="setRiskFilter('rejected')"><strong>{{ riskCounts.rejected }}</strong><span>评审驳回</span></button>
+        <template v-if="isAccounting">
+          <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'invoice_overdue' }" type="button" :aria-pressed="riskFilter === 'invoice_overdue'" @click="setRiskFilter('invoice_overdue')"><strong>{{ riskCounts.invoice_overdue || 0 }}</strong><span>开票逾期</span></button>
+          <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'payment_overdue' }" type="button" :aria-pressed="riskFilter === 'payment_overdue'" @click="setRiskFilter('payment_overdue')"><strong>{{ riskCounts.payment_overdue || 0 }}</strong><span>回款逾期</span></button>
+        </template>
+        <template v-else>
+          <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'urgent' }" type="button" :aria-pressed="riskFilter === 'urgent'" @click="setRiskFilter('urgent')"><strong>{{ riskCounts.urgent }}</strong><span>加急订单</span></button>
+          <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'overdue' }" type="button" :aria-pressed="riskFilter === 'overdue'" @click="setRiskFilter('overdue')"><strong>{{ riskCounts.overdue }}</strong><span>超过预计交付</span></button>
+          <button class="risk-filter-card" :class="{ 'is-active': riskFilter === 'rejected' }" type="button" :aria-pressed="riskFilter === 'rejected'" @click="setRiskFilter('rejected')"><strong>{{ riskCounts.rejected }}</strong><span>评审驳回</span></button>
+        </template>
       </div>
       <div v-if="filteredRiskOrders.length" class="risk-list-wrap">
         <div class="risk-list">
@@ -177,7 +200,7 @@ watch(riskOrders, () => {
         <div class="priority-panel-heading">
           <div>
             <p class="priority-label">优先关注</p>
-            <h3 id="priority-title">先处理这些订单</h3>
+            <h3 id="priority-title">{{ isAccounting ? '先处理这些财务事项' : '先处理这些订单' }}</h3>
           </div>
           <span>{{ priorityOrders.length }} 条</span>
         </div>
@@ -185,7 +208,8 @@ watch(riskOrders, () => {
           <article v-for="order in priorityOrders" :key="order.order_no" class="priority-item">
             <div class="priority-item-topline">
               <strong>{{ order.order_no }}</strong>
-              <span v-if="order.is_urgent" class="priority-urgent">加急</span>
+              <span v-if="isAccounting" class="priority-urgent">{{ order.finance_risk_type === 'invoice_overdue' ? '开票逾期' : '回款逾期' }}</span>
+              <span v-else-if="order.is_urgent" class="priority-urgent">加急</span>
             </div>
             <p>{{ order.customer }} · {{ order.status }}</p>
             <small>{{ priorityReason(order) }}</small>

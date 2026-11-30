@@ -39,6 +39,10 @@ export type OrderItem = {
   expected_delivery_date: string
   total_quote?: string
   is_urgent: boolean
+  finance_risk_type?: 'invoice_overdue' | 'payment_overdue'
+  finance_risk_anchor_date?: string
+  finance_risk_due_date?: string
+  finance_risk_days_overdue?: number
   sales_owner?: string
   sales_owner_username?: string
   created_at?: string
@@ -373,7 +377,11 @@ export type Dashboard = {
     urgent: number
     overdue: number
     rejected: number
+    invoice_overdue?: number
+    payment_overdue?: number
   }
+  risk_mode?: 'delivery' | 'accounting'
+  risk_total?: number
   risk_orders?: OrderItem[]
   recent_orders: OrderItem[]
   order_groups: Record<string, OrderItem[]>
