@@ -1,0 +1,6 @@
+[Unit]
+Description=Retain the latest complete HuanCe release rollback packages
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/huance-release-retention

@@ -1,0 +1,11 @@
+[Unit]
+Description=Clean old HuanCe release rollback packages
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=10m
+Unit=huance-release-retention.service
+
+[Install]
+WantedBy=timers.target

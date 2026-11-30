@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ENV_FILE=/opt/huance/.env
+BACKUP_DIR=/opt/huance/backups/daily-db
+RETENTION_DAYS=30
+
+if [[ ! -r "$ENV_FILE" ]]; then
+  echo "missing environment file: $ENV_FILE" >&2
+  exit 1
+fi
+
+set -a
+# shellcheck disable=SC1091
+source "$ENV_FILE"
+set +a
+
+: "${POSTGRES_DB:?POSTGRES_DB is required}"
+: "${POSTGRES_USER:?POSTGRES_USER is required}"
+: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+: "${POSTGRES_HOST:?POSTGRES_HOST is required}"
+: "${POSTGRES_PORT:?POSTGRES_PORT is required}"
+
+umask 077
+install -d -m 700 "$BACKUP_DIR"
+
+stamp="$(date +%Y%m%d_%H%M%S)"
+target="$BACKUP_DIR/huance_${stamp}.dump"
+temporary="$target.tmp"
+trap 'rm -f "$temporary"' EXIT
+
+PGPASSWORD="$POSTGRES_PASSWORD" pg_dump \
+  --host="$POSTGRES_HOST" \
+  --port="$POSTGRES_PORT" \
+  --username="$POSTGRES_USER" \
+  --format=custom \
+  --file="$temporary" \
+  "$POSTGRES_DB"
+
+test -s "$temporary"
+pg_restore --list "$temporary" >/dev/null
+mv -- "$temporary" "$target"
+
+# Remove only dated daily database dumps older than the retention window.
+find "$BACKUP_DIR" -maxdepth 1 -type f -name 'huance_*.dump' -mtime +"$RETENTION_DAYS" -delete
+# A killed backup must not leave temporary files indefinitely.
+find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.tmp' -mmin +1440 -delete
+
+echo "created verified database backup: $target"

@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily HuanCe PostgreSQL backup
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/huance-daily-db-backup

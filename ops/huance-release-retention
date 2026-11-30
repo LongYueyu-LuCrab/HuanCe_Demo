@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+BACKUP_ROOT=/opt/huance/backups
+KEEP_RELEASES=5
+
+if [[ ! -d "$BACKUP_ROOT" ]]; then
+  echo "missing backup root: $BACKUP_ROOT" >&2
+  exit 1
+fi
+
+mapfile -t release_dirs < <(
+  find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'release-*' \
+    -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-
+)
+
+kept=0
+for dir in "${release_dirs[@]}"; do
+  # Failed/incomplete release attempts are preserved for diagnosis. Only a
+  # complete application+database pair participates in retention cleanup.
+  if [[ ! -s "$dir/app_before.tar.gz" || ! -s "$dir/database_before.dump" ]]; then
+    continue
+  fi
+
+  if (( kept < KEEP_RELEASES )); then
+    kept=$((kept + 1))
+    echo "keeping release backup: $dir"
+    continue
+  fi
+
+  echo "removing old release backup: $dir"
+  rm -rf -- "$dir"
+done
+
+echo "complete release backups retained: $kept"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily HuanCe TLS certificate check
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=10m
+Unit=huance-security-check.service
+
+[Install]
+WantedBy=timers.target

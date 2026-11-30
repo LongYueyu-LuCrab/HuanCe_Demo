@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+CERT_NAME=aroundtest.com
+CERT_RENEWAL_DAYS=30
+
+cert_output="$(certbot certificates --cert-name "$CERT_NAME" 2>&1)" || {
+  echo "$cert_output" >&2
+  exit 1
+}
+echo "$cert_output"
+
+expiry="$(printf '%s\n' "$cert_output" | sed -n 's/.*Expiry Date: \([^ ]* [^ ]*\).*/\1/p' | head -n 1)"
+if [[ -z "$expiry" ]]; then
+  echo "could not parse certificate expiry for $CERT_NAME" >&2
+  exit 1
+fi
+
+expiry_epoch="$(date -d "$expiry" +%s)"
+now_epoch="$(date +%s)"
+remaining_days=$(( (expiry_epoch - now_epoch) / 86400 ))
+echo "certificate $CERT_NAME has approximately ${remaining_days} days remaining"
+if (( remaining_days < CERT_RENEWAL_DAYS )); then
+  echo "certificate renewal window reached: $CERT_NAME" >&2
+  exit 2
+fi
+
+echo "certificate check passed"
+
+if ! systemctl is-enabled --quiet apt-daily-upgrade.timer; then
+  echo "apt-daily-upgrade.timer is not enabled" >&2
+  exit 1
+fi
+if ! systemctl is-active --quiet apt-daily-upgrade.timer; then
+  echo "apt-daily-upgrade.timer is not active" >&2
+  exit 1
+fi
+
+upgradable_count="$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l)"
+echo "apt-daily-upgrade.timer is enabled and active"
+echo "currently listed upgradable packages: $upgradable_count"
+echo "security update check passed"

@@ -1,0 +1,6 @@
+[Unit]
+Description=Check HuanCe TLS certificate and security update timers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/huance-security-check
