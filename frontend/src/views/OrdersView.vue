@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, UploadFilled } from '@element-plus/icons-vue'
 import type { UploadFile, UploadFiles, UploadRawFile, UploadUserFile } from 'element-plus'
 import OrderTable from '../components/OrderTable.vue'
@@ -148,6 +148,7 @@ function hasExecutionRoute(route: string) {
 
 const actionTitleMap: Record<string, string> = {
   review_pass: '评审通过',
+  route_assignment: '路径与主责分配',
   review_reject: '评审驳回',
   order_update: '修改订单并重新提交',
   contract_supplement: '补填合同编号',
@@ -164,6 +165,13 @@ const actionTitleMap: Record<string, string> = {
 }
 
 function openWorkflow(action: string, order: OrderItem) {
+  if (action === 'route_assignment' && !order.business_review_passed) {
+    void ElMessageBox.alert('商务评审未完成，无法进行路径与主责分配', '无法进行路径与主责分配', {
+      type: 'warning',
+      confirmButtonText: '知道了',
+    })
+    return
+  }
   if (action === 'start_report_review' || action.startsWith('report_')) {
     void router.push({ name: 'reports', query: { order: order.order_no, action } })
     return
@@ -577,6 +585,43 @@ async function submit() {
             </el-form-item>
           </template>
           <el-form-item v-if="activeAction === 'review_reject'" label="驳回原因" class="form-wide"><el-input v-model="actionForm.reject_reason" type="textarea" :rows="3" /></el-form-item>
+        </template>
+
+        <template v-else-if="activeAction === 'route_assignment'">
+          <el-alert
+            class="form-wide"
+            title="商务与技术评审均已通过后，才能生成执行路径并进入实施准备。"
+            type="info"
+            :closable="false"
+            show-icon
+          />
+          <el-form-item label="执行路径" class="form-wide">
+            <el-checkbox-group v-model="actionForm.execution_routes">
+              <el-checkbox value="laboratory">实验室</el-checkbox>
+              <el-checkbox value="outsource">外部委外</el-checkbox>
+            </el-checkbox-group>
+          </el-form-item>
+          <template v-if="hasExecutionRoute('laboratory')">
+            <el-form-item label="实验室负责人">
+              <el-select v-model="actionForm.laboratory_manager_id" placeholder="选择负责人">
+                <el-option v-for="manager in allLabManagers" :key="manager.id" :label="manager.name" :value="manager.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="实验室任务"><el-input v-model="actionForm.laboratory_task" /></el-form-item>
+          </template>
+          <template v-if="hasExecutionRoute('outsource')">
+            <el-form-item label="委外管理负责人">
+              <el-select v-model="actionForm.outsource_owner_id" placeholder="选择内部负责人">
+                <el-option v-for="manager in allLabManagers" :key="manager.id" :label="manager.name" :value="manager.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="委外任务"><el-input v-model="actionForm.outsource_task" /></el-form-item>
+          </template>
+          <el-form-item label="主责实验室负责人" class="form-wide">
+            <el-select v-model="actionForm.lead_lab_manager_id" placeholder="从上述已分配负责人中选择">
+              <el-option v-for="manager in leadManagerOptions" :key="manager.id" :label="manager.name" :value="manager.id" />
+            </el-select>
+          </el-form-item>
         </template>
 
         <template v-else-if="activeAction === 'order_update'">

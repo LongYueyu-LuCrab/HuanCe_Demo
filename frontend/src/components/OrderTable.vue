@@ -159,9 +159,18 @@ function hasRole(role: string) {
 function actionsFor(order: OrderItem) {
   const actions: Array<{ key: string; label: string; type?: 'primary' | 'danger' | 'warning' | 'success' }> = []
   const canSalesOperate = hasRole('销售') && (!roleSet.value.has('商务部') || isChairman.value || order.sales_owner_username === effectiveUser.value.username)
-  if (order.status_key === 1 && (isChairman.value || roleSet.value.has('常务副总经理'))) {
+  if (order.status_key === 1 && isChairman.value && !order.business_review_passed) {
     actions.push({ key: 'review_pass', label: '评审通过', type: 'success' })
     actions.push({ key: 'review_reject', label: '评审驳回', type: 'danger' })
+  }
+  if (order.status_key === 1 && roleSet.value.has('常务副总经理')) {
+    if (!order.technical_review_passed) {
+      actions.push({ key: 'review_pass', label: '评审通过', type: 'success' })
+      actions.push({ key: 'review_reject', label: '评审驳回', type: 'danger' })
+    }
+    if (order.workflow_action_keys?.includes('route_assignment')) {
+      actions.push({ key: 'route_assignment', label: '路径与主责分配', type: 'primary' })
+    }
   }
   if ([1, 2].includes(order.status_key) && canSalesOperate) {
     actions.push({ key: 'order_update', label: '修改重提', type: 'primary' })

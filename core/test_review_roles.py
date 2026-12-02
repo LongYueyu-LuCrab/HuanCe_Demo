@@ -46,7 +46,26 @@ class ReviewRoleTests(TestCase):
         self.assertEqual(self.order.schedules.get().lab_manager, self.users['lab'])
 
     def test_technical_then_business_also_routes(self):
-        self.approve('gm')
+        technical = self.action('gm', 'review_pass', **self.routing)
+        self.assertEqual(technical.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.order_status, LabOrder.Status.PENDING_REVIEW)
+        self.assertFalse(self.order.schedules.exists())
+
+        blocked = self.action('gm', 'route_assignment', **self.routing)
+        self.assertEqual(blocked.status_code, 400)
+        self.assertEqual(blocked.json()['code'], 'BUSINESS_REVIEW_REQUIRED')
+        self.assertIn('商务评审未完成', blocked.json()['error'])
+
+        self.assertEqual(self.action('chair', 'review_pass').status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.order_status, LabOrder.Status.PENDING_REVIEW)
+
+        assigned = self.action('gm', 'route_assignment', **self.routing)
+        self.assertEqual(assigned.status_code, 200, assigned.content)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.order_status, LabOrder.Status.SCHEDULING)
+        self.assertEqual(self.order.schedules.get().lab_manager, self.users['lab'])
 
     def test_retired_reviewers_and_department_cannot_approve(self):
         for user in ['oldbiz', 'oldtech', 'dept', 'sales']:

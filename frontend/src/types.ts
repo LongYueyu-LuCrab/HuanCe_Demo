@@ -54,6 +54,8 @@ export type OrderItem = {
   latest_report_no?: string
   latest_report_status?: string
   latest_report_status_key?: number | null
+  business_review_passed?: boolean
+  technical_review_passed?: boolean
   workflow_action_keys?: string[]
   sample_records?: SampleLifecycleItem[]
   experiment_records?: ExperimentLifecycleItem[]

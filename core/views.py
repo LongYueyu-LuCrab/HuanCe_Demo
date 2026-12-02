@@ -262,6 +262,14 @@ def _orders_for_user(user):
     ).prefetch_related(
         'documents',
         Prefetch(
+            'reviews',
+            queryset=BusinessReview.objects.only(
+                'id', 'order_id', 'review_result', 'biz_review_user_id',
+                'tech_review_user_id', 'create_time',
+            ).order_by('id'),
+            to_attr='payload_reviews',
+        ),
+        Prefetch(
             'reports',
             queryset=TestReport.objects.order_by('-update_time', '-create_time', '-id'),
             to_attr='payload_reports',
@@ -603,7 +611,13 @@ def _workflow_progress_payload(order, include_amounts=True):
         'sales_order': True,
         'business_review': bool(latest_business or advanced_to_scheduling),
         'technical_review': bool(latest_technical or advanced_to_scheduling),
-        'route_assignment': bool(schedule_count or advanced_to_testing),
+        # An execution path is only a completed preparation step when both
+        # parallel reviews have passed.  This also keeps any legacy/invalid
+        # schedule rows from making the workflow look legally advanced.
+        'route_assignment': bool(
+            (schedule_count and latest_business and latest_technical)
+            or advanced_to_testing
+        ),
         'scheduling': bool((schedule_count and planned_count == schedule_count) or advanced_to_testing),
         'sample_arrival': bool((schedule_count and arrived_count == schedule_count) or advanced_to_testing),
         'experiment': experiments_ended,
@@ -768,6 +782,7 @@ def _order_payload(order, include_sample_records=False, viewer=None):
     can_view_contracts = _can_view_order_contracts(viewer, order)
     # 未明确传入查看者时默认不返回金额，避免动作响应或内部调用意外泄露报价。
     can_view_amounts = _can_view_order_amounts(viewer) if viewer is not None else False
+    business_review_passed, technical_review_passed = _current_review_flags(order)
     workflow_action_keys = set()
     if order.order_status not in [LabOrder.Status.INVOICED_CLOSED, LabOrder.Status.CANCELLED]:
         for schedule in schedules:
@@ -803,6 +818,18 @@ def _order_payload(order, include_sample_records=False, viewer=None):
         ).exists()
     ):
         workflow_action_keys.add('invoice_create')
+    # V2 技术评审可以先于商务评审完成，但路径与主责分配必须等两项
+    # 评审都通过后才能真正执行。保留按钮是为了让技术评审人点击后
+    # 得到明确的“商务评审未完成”提示，后端也会再次校验。
+    if (
+        viewer
+        and ROLE_GENERAL_MANAGER in set(_roles(viewer))
+        and order.workflow_version == LabOrder.WorkflowVersion.LAB_DIRECT
+        and order.order_status == LabOrder.Status.PENDING_REVIEW
+        and technical_review_passed
+        and not order.schedules.exists()
+    ):
+        workflow_action_keys.add('route_assignment')
     payload = {
         'order_no': order.order_no,
         'contract_no': order.contract_no,
@@ -864,6 +891,8 @@ def _order_payload(order, include_sample_records=False, viewer=None):
         'latest_report_no': latest_report.report_no if latest_report else '',
         'latest_report_status': latest_report.get_report_status_display() if latest_report else '',
         'latest_report_status_key': latest_report.report_status if latest_report else None,
+        'business_review_passed': business_review_passed,
+        'technical_review_passed': technical_review_passed,
         # Dashboard rows need path-level state instead of aggregate order status.
         'workflow_action_keys': sorted(workflow_action_keys),
     }
@@ -1001,6 +1030,38 @@ def _current_reviews(order):
     elif order.review_reset_at:
         reviews = reviews.filter(create_time__gt=order.review_reset_at)
     return reviews
+
+
+def _current_review_flags(order):
+    """Return the current round's independent business/technical approvals.
+
+    List endpoints may prefetch reviews into ``payload_reviews`` while the
+    detail endpoint uses the normal related manager.  Keeping the round
+    filtering in one place prevents an old approval from unlocking routing.
+    """
+    if not order.pk or order._state.adding:
+        return False, False
+    prefetched_reviews = getattr(order, 'payload_reviews', None)
+    if prefetched_reviews is None:
+        reviews = list(_current_reviews(order))
+    else:
+        latest_rejection_id = max(
+            (review.id for review in prefetched_reviews if not review.review_result),
+            default=0,
+        )
+        reviews = [
+            review for review in prefetched_reviews
+            if review.review_result
+            and (
+                review.id > latest_rejection_id
+                if latest_rejection_id
+                else (not order.review_reset_at or review.create_time > order.review_reset_at)
+            )
+        ]
+    return (
+        any(review.biz_review_user_id for review in reviews),
+        any(review.tech_review_user_id for review in reviews),
+    )
 
 
 def _has_dual_review_pass(order):
@@ -3201,6 +3262,7 @@ def lims_action(request):
     action = (payload.get('action') or '').strip()
     handlers = {
         'review_pass': _action_review_pass,
+        'route_assignment': _action_route_assignment,
         'review_reject': _action_review_reject,
         'order_update': _action_order_update,
         'contract_supplement': _action_contract_supplement,
@@ -3270,10 +3332,6 @@ def _action_review_pass(request, payload):
     field = 'biz_review_user' if is_business else 'tech_review_user'
     if _current_reviews(order).filter(review_result=True, **{field + '__isnull': False}).exists():
         return _status_response('当前岗位已评审通过，等待另一岗位评审', order)
-    if is_tech and order.workflow_version == LabOrder.WorkflowVersion.LAB_DIRECT:
-        routing_error = _configure_v2_routes(order, request.user, payload)
-        if routing_error:
-            return JsonResponse({'ok': False, 'error': routing_error}, status=400, json_dumps_params={'ensure_ascii': False})
     BusinessReview.objects.create(
         order=order,
         biz_review_user=request.user if is_business else None,
@@ -3287,13 +3345,47 @@ def _action_review_pass(request, payload):
     has_tech_pass = _current_reviews(order).filter(review_result=True, tech_review_user__isnull=False).exists()
     if has_business_pass and has_tech_pass:
         if order.workflow_version == LabOrder.WorkflowVersion.LAB_DIRECT:
-            order.mark_status(LabOrder.Status.SCHEDULING, request.user, '商务与技术双评审通过，技术已分配至实验室负责人')
-            return _status_response('双评审已通过，订单已直接进入实验室负责人工作台', order)
-        order.mark_status(LabOrder.Status.SCHEDULING, request.user, '商务与技术双评审均已通过，进入质量部排期')
+            # 评审与路径分配是两个动作。技术评审先完成时，不能因
+            # 请求中携带了路径参数就提前创建排期；商务评审后完成时，
+            # 则由技术评审人员单独点击“路径与主责分配”。
+            if is_tech and payload.get('execution_routes'):
+                routing_error = _configure_v2_routes(order, request.user, payload)
+                if routing_error:
+                    return JsonResponse({'ok': False, 'error': routing_error}, status=400, json_dumps_params={'ensure_ascii': False})
+                order.mark_status(LabOrder.Status.SCHEDULING, request.user, '商务与技术双评审通过，已完成路径与主责分配')
+                return _status_response('双评审已通过，路径与主责分配完成，订单进入实施准备', order)
+            _event(order, request.user, '商务与技术双评审均已通过，等待路径与主责分配', event_type=WorkflowEvent.EventType.REVIEW)
+            return _status_response('双评审已通过，请由技术评审人员进行路径与主责分配', order)
+        order.mark_status(LabOrder.Status.SCHEDULING, request.user, '商务与技术评审均已通过，进入质量部排期')
         return _status_response('商务与技术均已评审通过，订单已进入质量部排期', order)
     waiting_for = '技术评审' if has_business_pass else '商务评审'
     _event(order, request.user, f'当前评审通过，等待{waiting_for}完成后进入排期', event_type=WorkflowEvent.EventType.REVIEW)
     return _status_response(f'当前评审已通过，订单仍在待评审，等待{waiting_for}', order)
+
+
+def _action_route_assignment(request, payload):
+    """Create V2 execution routes only after both parallel reviews pass."""
+    role_error = _require_role(request.user, ROLE_GENERAL_MANAGER)
+    if role_error:
+        return role_error
+    order, error = _get_order(payload)
+    if error:
+        return error
+    order = LabOrder.objects.select_for_update().get(pk=order.pk)
+    if order.workflow_version != LabOrder.WorkflowVersion.LAB_DIRECT:
+        return JsonResponse({'ok': False, 'error': '当前流程不使用路径与主责分配'}, status=400, json_dumps_params={'ensure_ascii': False})
+    if order.order_status != LabOrder.Status.PENDING_REVIEW:
+        return JsonResponse({'ok': False, 'error': '当前订单不在路径与主责分配阶段'}, status=400, json_dumps_params={'ensure_ascii': False})
+    has_business_pass, has_tech_pass = _current_review_flags(order)
+    if not has_business_pass:
+        return JsonResponse({'ok': False, 'code': 'BUSINESS_REVIEW_REQUIRED', 'error': '商务评审未完成，无法进行路径与主责分配'}, status=400, json_dumps_params={'ensure_ascii': False})
+    if not has_tech_pass:
+        return JsonResponse({'ok': False, 'error': '请先完成技术评审'}, status=400, json_dumps_params={'ensure_ascii': False})
+    routing_error = _configure_v2_routes(order, request.user, payload)
+    if routing_error:
+        return JsonResponse({'ok': False, 'error': routing_error}, status=400, json_dumps_params={'ensure_ascii': False})
+    order.mark_status(LabOrder.Status.SCHEDULING, request.user, '商务与技术双评审通过，已完成路径与主责分配')
+    return _status_response('路径与主责分配完成，订单进入实施准备', order)
 
 
 def _action_review_reject(request, payload):
