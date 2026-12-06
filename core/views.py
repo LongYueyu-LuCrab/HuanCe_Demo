@@ -1989,8 +1989,11 @@ def _configure_v2_routes(order, actor, payload):
                 requirement = None
             if requirement:
                 outsource_defaults = {
-                    'outsource_factory': requirement.outsource_company,
-                    'outsource_price': requirement.outsource_amount,
+                    # 委外资料允许下单后补录；金额为空时，排期记录使用
+                    # 0 作为“尚未补录”的安全默认值，不能把 None 写入
+                    # SchedulePlan.outsource_price（该字段不允许为空）。
+                    'outsource_factory': requirement.outsource_company or '',
+                    'outsource_price': requirement.outsource_amount or Decimal('0.00'),
                     'plan_start_time': requirement.experiment_start_time,
                     'plan_end_time': requirement.experiment_end_time,
                 }

@@ -67,6 +67,28 @@ class ReviewRoleTests(TestCase):
         self.assertEqual(self.order.order_status, LabOrder.Status.SCHEDULING)
         self.assertEqual(self.order.schedules.get().lab_manager, self.users['lab'])
 
+    def test_outsource_route_allows_missing_post_order_amount(self):
+        self.order.autonomous_execution = False
+        self.order.outsourced_execution = True
+        self.order.save(update_fields=['autonomous_execution', 'outsourced_execution', 'update_time'])
+        OutsourceRequirement.objects.create(order=self.order)
+
+        self.assertEqual(self.action('chair', 'review_pass').status_code, 200)
+        response = self.action(
+            'gm',
+            'review_pass',
+            **{
+                'execution_routes': ['outsource'],
+                'outsource_owner_id': self.users['lab'].pk,
+                'lead_lab_manager_id': self.users['lab'].pk,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.order.refresh_from_db()
+        schedule = self.order.schedules.get(test_type=SchedulePlan.TestType.OUTSOURCE)
+        self.assertEqual(schedule.outsource_price, 0)
+        self.assertEqual(self.order.order_status, LabOrder.Status.SCHEDULING)
+
     def test_retired_reviewers_and_department_cannot_approve(self):
         for user in ['oldbiz', 'oldtech', 'dept', 'sales']:
             for action in ['review_pass', 'review_reject']:
