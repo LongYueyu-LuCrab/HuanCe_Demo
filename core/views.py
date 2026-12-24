@@ -3641,6 +3641,62 @@ def _action_create_change(request, payload):
         return JsonResponse({'ok': False, 'error': '没有可回流的排期任务'}, status=400, json_dumps_params={'ensure_ascii': False})
 
     change_content = payload.get('change_content') or '订单需求发生变更，回流负责人重新调整排期。'
+    raw_new_quoted_amount = payload.get('new_quoted_amount')
+    new_quoted_amount = None
+    if raw_new_quoted_amount not in [None, '']:
+        if not _can_view_order_amounts(request.user):
+            return JsonResponse(
+                {'ok': False, 'error': '当前岗位无权修改订单报价金额'},
+                status=403,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        try:
+            new_quoted_amount = Decimal(str(raw_new_quoted_amount)).quantize(Decimal('0.01'))
+        except (InvalidOperation, TypeError, ValueError):
+            return JsonResponse(
+                {'ok': False, 'error': '变更后报价金额格式错误'},
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        if not new_quoted_amount.is_finite() or new_quoted_amount <= 0:
+            return JsonResponse(
+                {'ok': False, 'error': '变更后报价金额必须大于 0'},
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        if new_quoted_amount > Decimal('9999999999.99'):
+            return JsonResponse(
+                {'ok': False, 'error': '变更后报价金额不能超过 9999999999.99 元'},
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        invoiced_total, _ = _invoice_amounts(order)
+        paid_total = order.payments.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        minimum_quote = max(invoiced_total, paid_total)
+        if new_quoted_amount < minimum_quote:
+            return JsonResponse(
+                {
+                    'ok': False,
+                    'error': f'变更后报价不能低于已开票或已回款金额 {minimum_quote:.2f} 元',
+                },
+                status=400,
+                json_dumps_params={'ensure_ascii': False},
+            )
+    if new_quoted_amount is not None and new_quoted_amount != order.total_quote:
+        old_quoted_amount = order.total_quote
+        order.total_quote = new_quoted_amount
+        order.update_by = request.user.username
+        order.save(update_fields=['total_quote', 'update_by', 'update_time'])
+        _event(
+            order,
+            request.user,
+            '更改单时更新订单报价金额',
+            event_type=WorkflowEvent.EventType.CHANGE,
+            action_code='change_quote_update',
+            changes={
+                'total_quote': _audit_change('订单报价金额', old_quoted_amount, new_quoted_amount),
+            },
+        )
     contract_files = request.FILES.getlist('contract_files')
     file_error = _validate_order_documents(contract_files, '合同', 1)
     if file_error:

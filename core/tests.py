@@ -53,6 +53,7 @@ class SalesOrderMetadataActionTests(TestCase):
             expect_sample_arrive=timezone.make_aware(datetime(2026, 11, 30)),
             expect_delivery_time=timezone.make_aware(datetime(2026, 12, 10)),
             order_status=LabOrder.Status.TESTING,
+            total_quote=Decimal('1000.00'),
             sale_user=self.sales,
         )
 
@@ -156,6 +157,55 @@ class SalesOrderMetadataActionTests(TestCase):
         self.assertEqual(event.change_data['contract_file']['after'], '新合同.pdf')
         self.assertEqual(event.actor, self.sales)
 
+    def test_change_can_update_quote_and_keep_audit_event(self):
+        schedule = SchedulePlan.objects.create(
+            order=self.order,
+            test_type=SchedulePlan.TestType.LAB,
+            schedule_status=SchedulePlan.Status.RUNNING,
+        )
+
+        response = self.action(
+            self.sales,
+            'create_change',
+            schedule_id=schedule.id,
+            change_scene=ChangeRequest.Scene.BEFORE_SAMPLE,
+            new_test_demand='变更报价后的试验需求',
+            change_content='客户确认调整报价',
+            new_quoted_amount='2500.50',
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_quote, Decimal('2500.50'))
+        event = WorkflowEvent.objects.get(order=self.order, action_code='change_quote_update')
+        self.assertEqual(event.event_type, WorkflowEvent.EventType.CHANGE)
+        self.assertEqual(event.change_data['total_quote']['before'], '1000.00')
+        self.assertEqual(event.change_data['total_quote']['after'], '2500.50')
+        self.assertEqual(event.actor, self.sales)
+
+    def test_change_quote_rejects_non_positive_amount_without_mutation(self):
+        schedule = SchedulePlan.objects.create(
+            order=self.order,
+            test_type=SchedulePlan.TestType.LAB,
+            schedule_status=SchedulePlan.Status.RUNNING,
+        )
+
+        response = self.action(
+            self.sales,
+            'create_change',
+            schedule_id=schedule.id,
+            change_scene=ChangeRequest.Scene.BEFORE_SAMPLE,
+            change_content='报价校验',
+            new_quoted_amount='0',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('必须大于 0', response.json()['error'])
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_quote, Decimal('1000.00'))
+        self.assertEqual(self.order.change_requests.count(), 0)
+        self.assertFalse(WorkflowEvent.objects.filter(order=self.order, action_code='change_quote_update').exists())
+
     def test_change_contract_storage_failure_rolls_back_change_and_keeps_old_contract(self):
         schedule = SchedulePlan.objects.create(
             order=self.order,
@@ -182,6 +232,7 @@ class SalesOrderMetadataActionTests(TestCase):
                     'change_scene': str(ChangeRequest.Scene.BEFORE_SAMPLE),
                     'new_test_demand': '不应保存',
                     'change_content': '合同存储失败回滚测试',
+                    'new_quoted_amount': '2500.00',
                     'contract_files': SimpleUploadedFile(
                         '新合同.pdf', b'%PDF-1.4 new contract', content_type='application/pdf'
                     ),
@@ -190,6 +241,8 @@ class SalesOrderMetadataActionTests(TestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(self.order.change_requests.count(), 0)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_quote, Decimal('1000.00'))
         schedule.refresh_from_db()
         self.assertEqual(schedule.schedule_status, SchedulePlan.Status.RUNNING)
         self.assertTrue(OrderDocument.objects.filter(pk=old_contract.pk).exists())

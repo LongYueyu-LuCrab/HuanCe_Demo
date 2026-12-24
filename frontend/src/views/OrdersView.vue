@@ -89,6 +89,7 @@ function rawFiles(files: UploadUserFile[]) {
 const isSalesManager = computed(() => ['销售经理', '商务部', '市场部部长'].some(role => (session.state.user.roles || []).includes(role)))
 const isSales = computed(() => ['销售', '商务部'].some(role => (session.state.user.roles || []).includes(role)))
 const canExportOrders = computed(() => isSalesManager.value || isSales.value || ['副总经理', '总经办', '市场部部长', '商务部员工'].some(role => (session.state.user.roles || []).includes(role)))
+const canChangeOrderAmount = computed(() => !['实验室负责人', '实验室操作员', '实验操作员', '商务部员工'].some(role => (session.state.user.roles || []).includes(role)))
 const managerOrders = ref<OrderItem[]>([])
 const managerOrderTotal = ref(0)
 const managerOrdersLoading = ref(false)
@@ -207,6 +208,7 @@ function openWorkflow(action: string, order: OrderItem) {
     change_scene: action === 'create_change' && order.status_key === 4 ? 2 : 1,
     change_content: '',
     new_test_demand: order.test_demand || '',
+    new_quoted_amount: order.total_quote || '',
     test_type: 1,
     plan_start_time: '',
     plan_end_time: '',
@@ -668,6 +670,10 @@ async function submit() {
           </el-form-item>
           <el-form-item label="变更后需求" class="form-wide"><el-input v-model="actionForm.new_test_demand" type="textarea" :rows="3" /></el-form-item>
           <el-form-item label="变更说明" class="form-wide"><el-input v-model="actionForm.change_content" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item v-if="canChangeOrderAmount" label="变更后报价金额" required>
+            <el-input v-model="actionForm.new_quoted_amount" type="number" min="0.01" step="0.01" placeholder="请输入大于 0 的报价金额" />
+            <div class="field-help">修改金额会记录原金额、新金额、操作人和时间；不能低于已开票或已回款金额。</div>
+          </el-form-item>
           <el-form-item label="上传/更新合同" class="form-wide">
             <el-upload v-model:file-list="changeContractFileList" :auto-upload="false" :limit="1" accept=".doc,.docx,.pdf,.jpg,.jpeg,.png">
               <el-button type="primary" plain>选择合同文件</el-button>
