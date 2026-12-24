@@ -272,7 +272,7 @@ function actionsFor(order: OrderItem) {
     <InlineErrorState v-if="error" :message="error" @retry="emit('retry')" />
     <el-skeleton v-else-if="loading && !pagedOrders.length" :rows="6" animated class="table-skeleton" />
     <el-table v-else v-loading="loading" :data="pagedOrders" max-height="min(540px, calc(100vh - 300px))" empty-text="暂无匹配订单" @row-click="openOrder">
-      <el-table-column prop="order_no" label="订单号" min-width="150">
+      <el-table-column prop="order_no" label="订单号" min-width="135">
         <template #default="{ row }">
           <span class="order-reference">
             <strong>{{ row.order_no }}</strong>
@@ -281,13 +281,13 @@ function actionsFor(order: OrderItem) {
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="客户 / 项目" min-width="230">
+      <el-table-column label="客户 / 项目" min-width="200">
         <template #default="{ row }">
           <div class="cell-main">{{ row.customer }}</div>
           <div class="cell-sub">{{ row.project_name }}</div>
         </template>
       </el-table-column>
-      <el-table-column v-if="isSalesRole || isManagementRole" label="订单属性" min-width="150">
+      <el-table-column v-if="isSalesRole || isManagementRole" label="订单属性" min-width="110">
         <template #default="{ row }">
           <el-space wrap :size="6">
             <el-tag v-for="attribute in row.execution_attributes" :key="attribute" size="small" effect="plain">
@@ -296,15 +296,15 @@ function actionsFor(order: OrderItem) {
           </el-space>
         </template>
       </el-table-column>
-      <el-table-column v-if="!isFinanceRole" prop="execution_mode" label="路径" min-width="150" />
-      <el-table-column prop="status" label="状态" min-width="130">
+      <el-table-column v-if="!isFinanceRole" prop="execution_mode" label="路径" min-width="90" />
+      <el-table-column prop="status" label="状态" min-width="180" class-name="order-status-column">
         <template #default="{ row }">
           <StatusBadge :label="row.status" />
         </template>
       </el-table-column>
-      <el-table-column v-if="isSalesRole || isManagementRole" prop="expected_delivery_date" label="交付" min-width="120" />
-      <el-table-column v-if="isSalesRole || isManagementRole" prop="sales_owner" label="销售" min-width="120" />
-      <el-table-column label="流程操作" fixed="right" min-width="220">
+      <el-table-column v-if="isSalesRole || isManagementRole" prop="expected_delivery_date" label="交付" min-width="100" />
+      <el-table-column v-if="isSalesRole || isManagementRole" prop="sales_owner" label="销售" min-width="80" />
+      <el-table-column label="流程操作" fixed="right" min-width="190">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button size="small" plain @click.stop="openOrder(row)">订单详情</el-button>

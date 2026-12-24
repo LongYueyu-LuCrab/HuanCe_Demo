@@ -34,11 +34,25 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: FilterState]; apply: [value: FilterState]; reset: [] }>()
 const visible = ref(false)
 const draft = reactive<FilterState>({ ...(props.modelValue || {}) })
-watch(() => props.modelValue, (value) => Object.assign(draft, value || {}), { deep: true })
+const createDateRange = ref<string[] | null>(null)
+const deliveryDateRange = ref<string[] | null>(null)
+const planDateRange = ref<string[] | null>(null)
+watch(() => props.modelValue, (value) => {
+  Object.assign(draft, value || {})
+  createDateRange.value = value?.create_from && value?.create_to ? [value.create_from, value.create_to] : null
+  deliveryDateRange.value = value?.delivery_from && value?.delivery_to ? [value.delivery_from, value.delivery_to] : null
+  planDateRange.value = value?.start_date && value?.end_date ? [value.start_date, value.end_date] : null
+}, { deep: true, immediate: true })
 const options = computed(() => props.options || {})
 const activeCount = computed(() => Object.values(props.modelValue || {}).filter(Boolean).length)
 
 function apply() {
+  draft.create_from = createDateRange.value?.[0] || ''
+  draft.create_to = createDateRange.value?.[1] || ''
+  draft.delivery_from = deliveryDateRange.value?.[0] || ''
+  draft.delivery_to = deliveryDateRange.value?.[1] || ''
+  draft.start_date = planDateRange.value?.[0] || ''
+  draft.end_date = planDateRange.value?.[1] || ''
   const value = Object.fromEntries(Object.entries(draft).filter(([, item]) => item !== undefined && item !== ''))
   emit('update:modelValue', value)
   emit('apply', value)
@@ -46,6 +60,9 @@ function apply() {
 }
 function reset() {
   Object.keys(draft).forEach((key) => delete draft[key as keyof FilterState])
+  createDateRange.value = null
+  deliveryDateRange.value = null
+  planDateRange.value = null
   emit('update:modelValue', {})
   emit('reset')
   visible.value = false
@@ -91,13 +108,13 @@ function reset() {
           </el-select>
         </el-form-item>
         <el-form-item label="订单日期" v-if="kind === 'orders'">
-          <el-date-picker :model-value="draft.create_from && draft.create_to ? [draft.create_from, draft.create_to] : null" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" @change="(value: string[] | null) => { draft.create_from = value?.[0] || ''; draft.create_to = value?.[1] || '' }" />
+          <el-date-picker v-model="createDateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" />
         </el-form-item>
         <el-form-item label="交付日期" v-if="kind === 'orders'">
-          <el-date-picker :model-value="draft.delivery_from && draft.delivery_to ? [draft.delivery_from, draft.delivery_to] : null" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" @change="(value: string[] | null) => { draft.delivery_from = value?.[0] || ''; draft.delivery_to = value?.[1] || '' }" />
+          <el-date-picker v-model="deliveryDateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" />
         </el-form-item>
         <el-form-item label="计划日期" v-if="kind === 'lab'">
-          <el-date-picker :model-value="draft.start_date && draft.end_date ? [draft.start_date, draft.end_date] : null" type="daterange" value-format="YYYY-MM-DD" start-placeholder="计划开始" end-placeholder="计划结束" @change="(value: string[] | null) => { draft.start_date = value?.[0] || ''; draft.end_date = value?.[1] || '' }" />
+          <el-date-picker v-model="planDateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="计划开始" end-placeholder="计划结束" />
         </el-form-item>
         <el-form-item label="排序方式">
           <el-select v-model="draft.sort" clearable placeholder="默认排序">

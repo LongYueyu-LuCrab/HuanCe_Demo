@@ -884,6 +884,10 @@ select {
   font-size: 12px;
 }
 
+.order-table-card .order-status-column .cell {
+  white-space: nowrap;
+}
+
 .schedule-range {
   display: inline-block;
   white-space: nowrap;
