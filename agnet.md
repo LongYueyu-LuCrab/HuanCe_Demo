@@ -533,7 +533,7 @@ SSH:
 ```text
 host: 119.45.220.99
 user: ubuntu
-key: D:\IE_DownLoad\huance_server_key.pem
+key: C:\Users\Administrator\.ssh\huance_server_key.pem
 ```
 
 Windows OpenSSH may reject the PEM if its file permissions are too open. Paramiko can still use the key.
