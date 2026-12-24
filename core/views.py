@@ -3641,6 +3641,71 @@ def _action_create_change(request, payload):
         return JsonResponse({'ok': False, 'error': '没有可回流的排期任务'}, status=400, json_dumps_params={'ensure_ascii': False})
 
     change_content = payload.get('change_content') or '订单需求发生变更，回流负责人重新调整排期。'
+    contract_files = request.FILES.getlist('contract_files')
+    file_error = _validate_order_documents(contract_files, '合同', 1)
+    if file_error:
+        return JsonResponse(
+            {'ok': False, 'error': file_error},
+            status=400,
+            json_dumps_params={'ensure_ascii': False},
+        )
+
+    # The change request and contract replacement are one atomic operation.
+    # A new contract is written first; only after that succeeds are the old
+    # contract row and file removed.  We keep the audit event, not old files.
+    if contract_files:
+        uploaded_contract = contract_files[0]
+        uploaded_contract.seek(0)
+        contract_sha256 = hashlib.sha256(uploaded_contract.read()).hexdigest()
+        uploaded_contract.seek(0)
+        current_contracts = list(
+            order.documents.filter(document_type=OrderDocument.DocumentType.CONTRACT)
+        )
+        old_contract_names = [document.original_name for document in current_contracts]
+        new_contract = None
+        try:
+            new_contract = OrderDocument.objects.create(
+                order=order,
+                document_type=OrderDocument.DocumentType.CONTRACT,
+                file=uploaded_contract,
+                original_name=uploaded_contract.name,
+                file_size=uploaded_contract.size,
+                sha256=contract_sha256,
+                uploaded_by=request.user,
+            )
+            for old_contract in current_contracts:
+                old_contract.file.delete(save=False)
+                old_contract.delete()
+        except OSError:
+            if new_contract and new_contract.file.name:
+                try:
+                    new_contract.file.delete(save=False)
+                except OSError:
+                    pass
+            transaction.set_rollback(True)
+            return JsonResponse(
+                {
+                    'ok': False,
+                    'code': 'CONTRACT_STORAGE_UNAVAILABLE',
+                    'error': '合同文件暂时无法保存，更改单未提交，请稍后重试或联系管理员。',
+                },
+                status=503,
+                json_dumps_params={'ensure_ascii': False},
+            )
+        _event(
+            order,
+            request.user,
+            '更改单时上传/更新合同，仅保留当前合同文件',
+            event_type=WorkflowEvent.EventType.CHANGE,
+            action_code='change_contract_update',
+            changes={
+                'contract_file': _audit_change(
+                    '合同文件',
+                    '、'.join(old_contract_names) or '未上传',
+                    uploaded_contract.name,
+                ),
+            },
+        )
     for schedule in target_schedules:
         schedule.schedule_status = SchedulePlan.Status.CHANGE_PENDING
         schedule.scheduled_at = None

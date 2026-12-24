@@ -27,6 +27,7 @@ const contractFileList = ref<UploadUserFile[]>([])
 const outsourceContractFileList = ref<UploadUserFile[]>([])
 const attachmentFileList = ref<UploadUserFile[]>([])
 const reportFileList = ref<UploadUserFile[]>([])
+const changeContractFileList = ref<UploadUserFile[]>([])
 const form = reactive({
   contract_no: '',
   customer_name: '',
@@ -223,6 +224,7 @@ function openWorkflow(action: string, order: OrderItem) {
     final_conclusion: '',
   })
   reportFileList.value = []
+  changeContractFileList.value = []
   actionDialogVisible.value = true
   void loadWorkflowOrder(order.order_no)
 }
@@ -266,6 +268,7 @@ async function submitWorkflow() {
       expected_update_time: activeOrder.value.updated_at,
       ...actionForm,
       report_files: reportFileList.value.map((item) => item.raw).filter((file): file is File => Boolean(file)),
+      contract_files: changeContractFileList.value.map((item) => item.raw).filter((file): file is File => Boolean(file)),
     })
     if (activeAction.value === 'issue_report' && result.report) {
       generatedReport.value = result.report
@@ -665,6 +668,12 @@ async function submit() {
           </el-form-item>
           <el-form-item label="变更后需求" class="form-wide"><el-input v-model="actionForm.new_test_demand" type="textarea" :rows="3" /></el-form-item>
           <el-form-item label="变更说明" class="form-wide"><el-input v-model="actionForm.change_content" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item label="上传/更新合同" class="form-wide">
+            <el-upload v-model:file-list="changeContractFileList" :auto-upload="false" :limit="1" accept=".doc,.docx,.pdf,.jpg,.jpeg,.png">
+              <el-button type="primary" plain>选择合同文件</el-button>
+              <template #tip><div class="el-upload__tip">可补上传或替换当前合同；只保留最新合同文件，历史操作会记录在订单流程日志中。支持 Word、PDF、JPG、PNG，单文件不超过 20MB。</div></template>
+            </el-upload>
+          </el-form-item>
         </template>
 
         <template v-else-if="activeAction === 'schedule_assign'">

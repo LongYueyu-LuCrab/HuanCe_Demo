@@ -31,6 +31,7 @@ const availabilityLoading = ref(false)
 const availableDevices = ref<LabDevice[]>([])
 const samplePhotoFiles = ref<UploadUserFile[]>([])
 const reportFiles = ref<UploadUserFile[]>([])
+const changeContractFiles = ref<UploadUserFile[]>([])
 const availabilityMessage = ref('')
 let availabilityRequest = 0
 let preferredDeviceId: number | undefined
@@ -172,6 +173,7 @@ function openWorkflow(action: string, schedule: ScheduleItem) {
   dialogVisible.value = true
   samplePhotoFiles.value = []
   reportFiles.value = []
+  changeContractFiles.value = []
   void loadOrderContext(schedule.order_no)
   if ((action === 'schedule_assign' || action === 'process_change') && schedule.start_time && schedule.end_time && !schedule.test_type.includes('委外')) {
     void queryAvailableDevices()
@@ -276,6 +278,7 @@ async function submitWorkflow() {
       test_item_list: activeSchedule.value?.remark || form.test_item_list,
       sample_photos: samplePhotoFiles.value.map((item) => item.raw).filter((file): file is File => Boolean(file)),
       report_files: reportFiles.value.map((item) => item.raw).filter((file): file is File => Boolean(file)),
+      contract_files: changeContractFiles.value.map((item) => item.raw).filter((file): file is File => Boolean(file)),
     })
     ElMessage.success('试验节点操作已完成')
     dialogVisible.value = false
@@ -474,6 +477,12 @@ async function submitWorkflow() {
         <template v-else-if="activeAction === 'create_change'">
           <el-form-item label="变更后需求" class="form-wide"><el-input v-model="form.new_test_demand" type="textarea" :rows="3" /></el-form-item>
           <el-form-item label="变更说明" class="form-wide"><el-input v-model="form.change_content" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item label="上传/更新合同" class="form-wide">
+            <el-upload v-model:file-list="changeContractFiles" :auto-upload="false" :limit="1" accept=".doc,.docx,.pdf,.jpg,.jpeg,.png">
+              <el-button type="primary" plain>选择合同文件</el-button>
+              <template #tip><div class="el-upload__tip">可补上传或替换当前合同；只保留最新合同文件，历史操作会记录在订单流程日志中。支持 Word、PDF、JPG、PNG，单文件不超过 20MB。</div></template>
+            </el-upload>
+          </el-form-item>
         </template>
       </el-form>
       <el-collapse class="mt-16"><el-collapse-item title="查看订单详情与流程" name="context"><OrderSnapshot :order="activeOrder" :loading="orderLoading" :show-actions="false" title="试验任务订单信息" /></el-collapse-item></el-collapse>

@@ -113,6 +113,88 @@ class SalesOrderMetadataActionTests(TestCase):
         self.assertEqual(closed.status_code, 400)
         self.assertIn('办结', closed.json()['error'])
 
+    def test_change_can_replace_contract_and_keep_only_audit_event(self):
+        schedule = SchedulePlan.objects.create(
+            order=self.order,
+            test_type=SchedulePlan.TestType.LAB,
+            schedule_status=SchedulePlan.Status.RUNNING,
+        )
+        OrderDocument.objects.create(
+            order=self.order,
+            document_type=OrderDocument.DocumentType.CONTRACT,
+            file=SimpleUploadedFile('旧合同.pdf', b'%PDF-1.4 old contract'),
+            original_name='旧合同.pdf',
+            file_size=20,
+            uploaded_by=self.sales,
+        )
+
+        self.client.force_login(self.sales)
+        response = self.client.post(
+            reverse('lims_action'),
+            data={
+                'action': 'create_change',
+                'order_no': self.order.order_no,
+                'schedule_id': schedule.id,
+                'change_scene': str(ChangeRequest.Scene.BEFORE_SAMPLE),
+                'new_test_demand': '更新后的试验需求',
+                'change_content': '客户补充并更新合同',
+                'contract_files': SimpleUploadedFile(
+                    '新合同.pdf', b'%PDF-1.4 new contract', content_type='application/pdf'
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            list(self.order.documents.filter(document_type=OrderDocument.DocumentType.CONTRACT).values_list('original_name', flat=True)),
+            ['新合同.pdf'],
+        )
+        self.assertEqual(self.order.change_requests.count(), 1)
+        event = WorkflowEvent.objects.get(order=self.order, action_code='change_contract_update')
+        self.assertEqual(event.event_type, WorkflowEvent.EventType.CHANGE)
+        self.assertEqual(event.change_data['contract_file']['before'], '旧合同.pdf')
+        self.assertEqual(event.change_data['contract_file']['after'], '新合同.pdf')
+        self.assertEqual(event.actor, self.sales)
+
+    def test_change_contract_storage_failure_rolls_back_change_and_keeps_old_contract(self):
+        schedule = SchedulePlan.objects.create(
+            order=self.order,
+            test_type=SchedulePlan.TestType.LAB,
+            schedule_status=SchedulePlan.Status.RUNNING,
+        )
+        old_contract = OrderDocument.objects.create(
+            order=self.order,
+            document_type=OrderDocument.DocumentType.CONTRACT,
+            file=SimpleUploadedFile('原合同.pdf', b'%PDF-1.4 original contract'),
+            original_name='原合同.pdf',
+            file_size=25,
+            uploaded_by=self.sales,
+        )
+
+        self.client.force_login(self.sales)
+        with patch('core.views.OrderDocument.objects.create', side_effect=PermissionError('media is not writable')):
+            response = self.client.post(
+                reverse('lims_action'),
+                data={
+                    'action': 'create_change',
+                    'order_no': self.order.order_no,
+                    'schedule_id': schedule.id,
+                    'change_scene': str(ChangeRequest.Scene.BEFORE_SAMPLE),
+                    'new_test_demand': '不应保存',
+                    'change_content': '合同存储失败回滚测试',
+                    'contract_files': SimpleUploadedFile(
+                        '新合同.pdf', b'%PDF-1.4 new contract', content_type='application/pdf'
+                    ),
+                },
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.order.change_requests.count(), 0)
+        schedule.refresh_from_db()
+        self.assertEqual(schedule.schedule_status, SchedulePlan.Status.RUNNING)
+        self.assertTrue(OrderDocument.objects.filter(pk=old_contract.pk).exists())
+        self.assertFalse(WorkflowEvent.objects.filter(order=self.order, action_code='change_contract_update').exists())
+
 
 class OrderNumberGenerationTests(TestCase):
     def test_order_number_uses_actual_day_and_daily_sequence(self):
